@@ -1,11 +1,10 @@
 """
 聚合脚本：读取 data/raw/*.json → 合并评分 → 输出 data/ranking.json
 """
-import json
 import datetime
 
 from scoring import aggregate
-from storage import RAW_DIR, RANKING_FILE, read_month_payload, sync_seed_data
+from storage import RAW_DIR, RANKING_FILE, read_month_payload, sync_seed_data, atomic_write_json
 
 
 def main() -> None:
@@ -39,10 +38,7 @@ def main() -> None:
         "total": len(items),
         "items": items,
     }
-    RANKING_FILE.write_text(
-        json.dumps(out, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    atomic_write_json(RANKING_FILE, out)
     print(f"[OK] 写入 {RANKING_FILE}（{len(items)} 条，覆盖 {len(payloads)} 个月份）")
 
 

@@ -1,5 +1,5 @@
 # Stage 1: 构建前端
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 WORKDIR /build
 COPY web/package.json web/package-lock.json ./
 RUN npm ci

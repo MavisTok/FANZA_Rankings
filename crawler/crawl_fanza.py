@@ -7,16 +7,20 @@ import argparse
 import datetime
 import json
 import logging
+import os
 import random
 import re
 import time
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
-from storage import DATA_DIR, RAW_DIR, mark_month_payload, read_month_payload, write_month_payload
+from storage import DATA_DIR, RAW_DIR, normalize_month, now_iso, today_shanghai, read_month_payload, write_month_payload
 
 
 GRAPHQL_URL = "https://api.video.dmm.co.jp/graphql"
@@ -38,6 +42,8 @@ SLEEP_RANGE = (0.2, 0.5)
 REQUEST_RETRIES = 3
 RETRY_SLEEP_RANGE = (1.5, 3.0)
 MAX_RANK = 100
+COVER_TIMEOUT = 8
+COVER_RETRIES = 2
 
 ROOT = Path(__file__).resolve().parent.parent
 COVER_DIR = DATA_DIR / "covers"
@@ -109,18 +115,15 @@ def polite_sleep() -> None:
 
 def parse_month(month: str | None) -> tuple[int, int, str]:
     if not month:
-        today = datetime.date.today()
+        today = today_shanghai()
         first_day_this_month = today.replace(day=1)
         last_month = first_day_this_month - datetime.timedelta(days=1)
         return last_month.year, last_month.month, last_month.strftime("%Y-%m")
-    match = re.fullmatch(r"(\d{4})-(\d{1,2})", month.strip())
-    if not match:
-        raise ValueError("月份格式应为 YYYY-MM，例如 2026-04")
-    year = int(match.group(1))
-    month_no = int(match.group(2))
-    if month_no < 1 or month_no > 12:
-        raise ValueError("月份必须在 1-12 之间")
-    return year, month_no, f"{year}-{month_no:02d}"
+    key = normalize_month(month.strip())
+    if not key:
+        raise ValueError("月份格式应为有效 YYYY-MM，例如 2026-04")
+    year, month_no = map(int, key.split("-"))
+    return year, month_no, key
 
 
 def post_graphql(query: str, variables: Dict) -> Dict:
@@ -143,8 +146,12 @@ def post_graphql(query: str, variables: Dict) -> Dict:
             break
         except HTTPError as e:
             detail = e.read().decode("utf-8", "replace")
-            raise RuntimeError(f"GraphQL HTTP {e.code}: {detail[:500]}") from e
-        except URLError as e:
+            if e.code not in {408, 429, 500, 502, 503, 504} or attempt >= REQUEST_RETRIES:
+                raise RuntimeError(f"GraphQL HTTP {e.code}: {detail[:500]}") from e
+            wait = random.uniform(*RETRY_SLEEP_RANGE) * attempt
+            log.warning("GraphQL HTTP %s，%.1fs 后重试", e.code, wait)
+            time.sleep(wait)
+        except (URLError, TimeoutError, ConnectionError) as e:
             last_error = e
             if attempt >= REQUEST_RETRIES:
                 raise RuntimeError(f"GraphQL 请求失败: {e}") from e
@@ -155,6 +162,8 @@ def post_graphql(query: str, variables: Dict) -> Dict:
         raise RuntimeError(f"GraphQL 请求失败: {last_error}")
 
     data = json.loads(body)
+    if not isinstance(data, dict):
+        raise RuntimeError("GraphQL 返回了无效响应")
     if data.get("errors"):
         raise RuntimeError(f"GraphQL 返回错误: {data['errors']}")
     return data
@@ -191,15 +200,38 @@ def download_cover(url: str, content_id: str, month: str, force: bool = False) -
             return web_path
         reason = "强制覆盖" if force else f"旧缩略图（{out_path.stat().st_size} bytes）"
         log.info("覆盖 %s %s → 重新下载", out_path.name, reason)
-        out_path.unlink()
+        # Keep the previous cover until its replacement has been downloaded.
     req = Request(url, headers=HEADERS)
     try:
-        with urlopen(req, timeout=TIMEOUT) as resp:
-            out_path.write_bytes(resp.read())
+        for attempt in range(1, COVER_RETRIES + 1):
+            try:
+                with urlopen(req, timeout=COVER_TIMEOUT) as resp:
+                    content_type = resp.headers.get("Content-Type", "").split(";", 1)[0]
+                    content = resp.read()
+                break
+            except HTTPError as error:
+                if error.code not in {408, 429, 500, 502, 503, 504} or attempt == COVER_RETRIES:
+                    raise
+            except (OSError, HTTPException):
+                if attempt == COVER_RETRIES:
+                    raise
+            time.sleep(random.uniform(*RETRY_SLEEP_RANGE))
+        if not content or not content_type.startswith("image/"):
+            raise ValueError("封面响应不是图片")
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=out_dir, delete=False) as fp:
+                temporary = Path(fp.name)
+                os.chmod(temporary, 0o644)
+                fp.write(content)
+            temporary.replace(out_path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         return web_path
-    except (HTTPError, URLError) as e:
+    except (OSError, ValueError, HTTPException) as e:
         log.warning("封面下载失败 month=%s id=%s url=%s: %s", month, content_id, url, e)
-        return ""
+        return web_path if out_path.exists() else ""
 
 
 def product_code_from_url(url: str) -> str:
@@ -255,31 +287,43 @@ def crawl_month(month: str | None = None, skip_covers: bool = False, force_cover
     }
     data = post_graphql(CONTENT_RANKING_QUERY, variables)
     ranking = (data.get("data") or {}).get("ppvContentRanking")
-    if ranking is None:
+    if ranking is None or ranking.get("items") == []:
         payload = {
             "month": month_key,
-            "fetched_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "fetched_at": now_iso(),
             "source": REFERER_URL,
             "items": [],
             "unavailable": True,
             "unavailable_reason": "FANZA GraphQL returned null ppvContentRanking for this targetMonth",
         }
-        saved = write_month_payload(payload, reason="fanza-unavailable", prefer_new=False)
-        if not saved.get("unavailable"):
-            log.warning("%s 月榜接口无数据，已从本地种子/历史数据保留 %d 条", month_key, len(saved.get("items", [])))
-            return saved
-        log.warning("%s 月榜接口无数据，已写入空占位 %s", month_key, RAW_DIR / f"{month_key}.json")
-        return saved
+        write_month_payload(payload, reason="fanza-unavailable", prefer_new=False)
+        raise RuntimeError(f"{month_key} FANZA 月榜暂无数据，已保留本地历史数据")
 
-    nodes = ranking.get("items", [])
-    all_items: List[Dict] = []
-    for node in nodes[:MAX_RANK]:
-        all_items.append(item_from_graphql(node, month=month_key, skip_covers=skip_covers, force_covers=force_covers))
-        polite_sleep()
+    nodes = ranking.get("items")
+    if not isinstance(nodes, list) or len(nodes) != MAX_RANK:
+        raise RuntimeError(f"{month_key} FANZA 月榜不完整，预期 {MAX_RANK} 条")
+    if (any(not isinstance(node, dict) or not node.get("id")
+            or not isinstance(node.get("content"), dict) or not node["content"].get("title")
+            or type(node.get("rank")) is not int for node in nodes)
+            or {node["rank"] for node in nodes} != set(range(1, MAX_RANK + 1))
+            or len({node["id"] for node in nodes}) != MAX_RANK):
+        raise RuntimeError(f"{month_key} FANZA 月榜包含无效或重复条目")
+
+    all_items = [item_from_graphql(node, month_key, skip_covers=True) for node in sorted(nodes, key=lambda n: n["rank"])]
+    if skip_covers:
+        previous = read_month_payload(month_key, repair=False) or {}
+        covers = {item.get("code"): item.get("cover", "") for item in previous.get("items", [])}
+        for item in all_items:
+            item["cover"] = covers.get(item["code"], "")
+    else:
+        def fetch_cover(item):
+            item["cover"] = download_cover(item["cover_url"], item["code"], month_key, force=force_covers)
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(fetch_cover, all_items))
 
     payload = {
         "month": month_key,
-        "fetched_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "fetched_at": now_iso(),
         "source": REFERER_URL,
         "items": all_items,
     }
@@ -295,15 +339,7 @@ def main() -> None:
     parser.add_argument("--skip-covers", action="store_true", help="只抓数据，不下载封面")
     parser.add_argument("--force-covers", action="store_true", help="强制重新下载所有封面")
     args = parser.parse_args()
-    try:
-        crawl_month(month=args.month, skip_covers=args.skip_covers, force_covers=args.force_covers)
-    except Exception as e:
-        _, _, month_key = parse_month(args.month)
-        fallback = read_month_payload(month_key, repair=True)
-        if fallback and not fallback.get("unavailable"):
-            log.warning("%s 在线抓取失败，已使用本仓库种子/本地数据: %s", month_key, e)
-            return
-        raise
+    crawl_month(month=args.month, skip_covers=args.skip_covers, force_covers=args.force_covers)
 
 
 if __name__ == "__main__":

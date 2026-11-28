@@ -8,9 +8,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '..')
 const DATA_DIR = path.resolve(__dirname, '..', 'data')
-const RAW_DIR = path.resolve(DATA_DIR, 'raw')
 const CRAWLER_DIR = path.resolve(ROOT_DIR, 'crawler')
-const RANKING_FILE = path.resolve(DATA_DIR, 'ranking.json')
 const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -60,113 +58,15 @@ function parseMonths(value) {
   return String(value || '')
     .split(',')
     .map(month => month.trim())
-    .filter(month => /^\d{4}-\d{2}$/.test(month))
+    .filter(month => /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month))
     .filter((month, index, arr) => arr.indexOf(month) === index)
 }
 
-function delay(ms) {
-  return new Promise(resolve => {
-    setTimeout(resolve, ms)
-  })
-}
-
-function compactError(value) {
-  const text = String(value || '')
-  const lines = text
-    .split('\n')
-    .filter(line => line.includes('[INFO]') || line.includes('[WARNING]') || line.includes('RuntimeError:') || line.includes('GraphQL'))
-  return (lines.join('\n') || text).slice(0, 1200)
-}
-
-// FANZA 月度接口仅保留近 5 个月窗口；unavailable 占位文件视为"未完成"，
-// 仅在 TTL 内沿用，过期后下次请求会自动重抓，以便窗口前移时及时补到新数据。
-const UNAVAILABLE_TTL_HOURS = 24
-
-function readPayload(rawFile) {
-  try {
-    return JSON.parse(fs.readFileSync(rawFile, 'utf-8'))
-  } catch {
-    return null
-  }
-}
-
-function decideFetch(rawFile, force) {
-  if (force) return { fetch: true, reason: 'force' }
-  if (!fs.existsSync(rawFile)) return { fetch: true, reason: 'missing' }
-  const payload = readPayload(rawFile)
-  if (!payload) return { fetch: true, reason: 'corrupt' }
-  if (!payload.unavailable) return { fetch: false, reason: 'cached' }
-
-  // unavailable / 未完成：基于 fetched_at 判断是否到了重试时机
-  const ts = new Date(payload.fetched_at)
-  const ageH = Number.isNaN(ts.getTime())
-    ? Infinity
-    : (Date.now() - ts.getTime()) / 3.6e6
-  return ageH >= UNAVAILABLE_TTL_HOURS
-    ? { fetch: true, reason: 'retry-unavailable' }
-    : { fetch: false, reason: 'unavailable-cooldown', age_hours: Number(ageH.toFixed(1)) }
-}
-
 async function ensureRankingMonths(months, { force = false } = {}) {
-  const cached = []                // 已缓存有效数据，沿用
-  const cooldown = []              // 已知 unavailable，TTL 内不重试
-  const crawled = []               // 本次抓到有效数据
-  const stillUnavailable = []      // 本次抓完仍 unavailable
-  const failed = []                // 子进程异常
-
-  let dirty = false                // 是否需要重跑 aggregator
-
-  for (const month of months) {
-    const rawFile = path.join(RAW_DIR, `${month}.json`)
-    const decision = decideFetch(rawFile, force)
-
-    if (!decision.fetch) {
-      if (decision.reason === 'unavailable-cooldown') {
-        cooldown.push({ month, age_hours: decision.age_hours })
-      } else {
-        cached.push(month)
-      }
-      continue
-    }
-
-    try {
-      await runCommand('python3', ['crawl_fanza.py', '--month', month], { cwd: CRAWLER_DIR })
-      const after = readPayload(rawFile)
-      if (after && after.unavailable) {
-        stillUnavailable.push(month)
-      } else {
-        crawled.push(month)
-      }
-      dirty = true
-    } catch (err) {
-      failed.push({
-        month,
-        error: compactError(err.stderr || err.message)
-      })
-    }
-    await delay(1500)
-  }
-
-  if (dirty) {
-    await runCommand('python3', ['aggregator.py'], { cwd: CRAWLER_DIR })
-  }
-
-  let ranking = null
-  if (fs.existsSync(RANKING_FILE)) {
-    ranking = JSON.parse(fs.readFileSync(RANKING_FILE, 'utf-8'))
-  }
-
-  return {
-    ok: failed.length === 0,
-    cached,
-    cooldown,
-    crawled,
-    still_unavailable: stillUnavailable,
-    failed,
-    // 兼容旧字段名
-    existing: cached,
-    ranking
-  }
+  const args = ['api_server.py', '--months', months.join(',')]
+  if (force) args.push('--force')
+  const result = await runCommand(process.env.FANZA_PYTHON || 'python3', args, { cwd: CRAWLER_DIR })
+  return JSON.parse(result.stdout)
 }
 
 // dev 模式下挂载 /data/ → 项目根的 data 目录，无需污染 public/dist
@@ -195,9 +95,17 @@ const serveDataPlugin = {
     })
 
     server.middlewares.use('/data', (req, res, next) => {
-      const reqPath = decodeURIComponent((req.url || '/').split('?')[0])
+      let reqPath
+      try {
+        reqPath = decodeURIComponent((req.url || '/').split('?')[0])
+      } catch {
+        res.statusCode = 400
+        res.end('Invalid path')
+        return
+      }
       const filePath = path.join(DATA_DIR, reqPath)
-      if (!filePath.startsWith(DATA_DIR)) return next()
+      const relativePath = path.relative(DATA_DIR, filePath)
+      if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) return next()
       fs.stat(filePath, (err, stat) => {
         if (err || !stat.isFile()) return next()
         res.setHeader('Content-Type', MIME_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream')

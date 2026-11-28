@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# 月度爬虫入口：默认抓取上个月完整月榜 → 聚合 → 写入 data/ranking.json
+# 补齐缺月、刷新上个月完整月榜，再聚合；任一月份失败时返回非零状态。
 set -euo pipefail
-
 cd "$(dirname "$0")"
 
-# 若存在虚拟环境则启用
-if [ -d ".venv" ]; then
-  # shellcheck disable=SC1091
+if [ -f ".venv/bin/activate" ]; then
   source .venv/bin/activate
+elif [ -f "../.venv/bin/activate" ]; then
+  source ../.venv/bin/activate
 fi
 
-python sync_seed_data.py
-python crawl_fanza.py
-python aggregator.py
+exec python3 update_rankings.py "$@"

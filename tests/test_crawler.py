@@ -216,6 +216,20 @@ class APITests(IsolatedData):
         self.assertEqual(api.parse_months(''), [])
         self.assertEqual(api.parse_months('9999-01'), [])
 
+    def test_cached_raw_regenerates_missing_or_corrupt_aggregate(self):
+        self.seed(payload())
+        def run_aggregate(*args, **kwargs):
+            with contextlib.redirect_stdout(io.StringIO()):
+                aggregator.main()
+            return subprocess.CompletedProcess([], 0, '', '')
+        for contents in (None, '{broken'):
+            if contents is not None:
+                api.RANKING_FILE.write_text(contents)
+            with patch.object(api.subprocess, 'run', side_effect=run_aggregate):
+                result = api.ensure_ranking_months(['2026-04'])
+            self.assertTrue(result['ok'])
+            self.assertEqual(len(result['ranking']['monthly_entries']), 100)
+
     def test_failed_refresh_retains_data_but_reports_failure(self):
         self.seed(payload())
         process = subprocess.CompletedProcess([], 1, '', 'upstream offline')

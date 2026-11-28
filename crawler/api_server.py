@@ -139,6 +139,18 @@ def _ensure_ranking_months(months, force=False):
 
         time.sleep(1.5)
 
+    ranking = None
+    try:
+        ranking = json.loads(RANKING_FILE.read_text(encoding="utf-8"))
+        if not isinstance(ranking, dict) or not isinstance(ranking.get("monthly_entries"), list):
+            ranking = None
+    except (FileNotFoundError, ValueError):
+        pass
+    if ranking is None:
+        dirty = True
+    elif any(fp.stat().st_mtime_ns > RANKING_FILE.stat().st_mtime_ns for fp in RAW_DIR.glob("*.json")):
+        dirty = True
+
     if dirty:
         try:
             subprocess.run(
@@ -153,8 +165,11 @@ def _ensure_ranking_months(months, force=False):
             failed.append({"month": "aggregator", "error": str(e)[:1200]})
 
     ranking = None
-    if RANKING_FILE.exists():
+    try:
         ranking = json.loads(RANKING_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        if not failed:
+            failed.append({"month": "aggregator", "error": "聚合结果缺失或损坏"})
 
     return {
         "ok": len(failed) == 0,

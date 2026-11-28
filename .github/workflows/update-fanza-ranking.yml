@@ -79,6 +79,7 @@ jobs:
           git commit -m "chore(data): update FANZA rankings"
           # Handle unrelated commits that arrived while collection was running.
           for attempt in 1 2 3; do
+            echo "Push attempt ${attempt}/3"
             git pull --rebase origin "$GITHUB_REF_NAME"
             if git push origin "HEAD:$GITHUB_REF_NAME"; then
               exit 0

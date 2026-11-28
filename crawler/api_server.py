@@ -5,15 +5,15 @@
 import json
 import datetime
 import os
-import re
 import subprocess
 import sys
 import time
+import argparse
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from storage import RAW_DIR, RANKING_FILE, read_month_payload, sync_seed_data
+from storage import RAW_DIR, RANKING_FILE, read_month_payload, sync_seed_data, normalize_month, today_shanghai, update_lock
 
 ROOT = Path(__file__).resolve().parent.parent
 CRAWLER_DIR = ROOT / "crawler"
@@ -24,7 +24,7 @@ def parse_months(value):
     months = []
     for m in (value or "").split(","):
         m = m.strip()
-        if re.match(r"^\d{4}-\d{2}$", m):
+        if m and normalize_month(m) == m and m <= today_shanghai().strftime("%Y-%m"):
             if m not in months:
                 months.append(m)
     return months
@@ -44,6 +44,10 @@ def parse_iso_timestamp(value):
         return 0
 
 
+def month_is_over(month):
+    return bool(month and month < today_shanghai().strftime("%Y-%m"))
+
+
 def decide_fetch(raw_file, force):
     if force:
         return True, "force"
@@ -52,8 +56,13 @@ def decide_fetch(raw_file, force):
     payload = read_payload(raw_file)
     if not payload:
         return True, "corrupt"
-    if not payload.get("unavailable"):
+    if payload.get("items") and not payload.get("unavailable"):
+        if not payload.get("complete_month") and month_is_over(payload.get("month")):
+            return True, "incomplete"
         return False, "cached"
+
+    if not payload.get("items") and not payload.get("unavailable"):
+        return True, "empty"
 
     ts = payload.get("fetched_at")
     timestamp = parse_iso_timestamp(ts)
@@ -65,6 +74,11 @@ def decide_fetch(raw_file, force):
 
 
 def ensure_ranking_months(months, force=False):
+    with update_lock():
+        return _ensure_ranking_months(months, force)
+
+
+def _ensure_ranking_months(months, force=False):
     sync_seed_data()
     cached = []
     cooldown = []
@@ -94,35 +108,48 @@ def ensure_ranking_months(months, force=False):
                 cwd=str(CRAWLER_DIR),
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=600,
             )
             if result.returncode != 0:
                 raise RuntimeError(result.stderr or result.stdout)
 
             after = read_payload(str(raw_file))
-            if after and after.get("unavailable"):
-                still_unavailable.append(month)
-            elif after and after.get("origin") in {"seed-repair", "repository-seed"}:
-                restored.append(month)
-            else:
-                crawled.append(month)
+            if not after or not after.get("items") or after.get("unavailable"):
+                raise RuntimeError("采集进程未生成有效榜单")
+            crawled.append(month)
             dirty = True
         except subprocess.TimeoutExpired:
             fallback = read_payload(str(raw_file))
-            if fallback and not fallback.get("unavailable"):
+            if fallback and fallback.get("items") and not fallback.get("unavailable"):
                 restored.append(month)
                 dirty = True
-            else:
-                failed.append({"month": month, "error": "timeout"})
+            elif fallback and fallback.get("unavailable"):
+                still_unavailable.append(month)
+                dirty = True
+            failed.append({"month": month, "error": "timeout"})
         except Exception as e:
             fallback = read_payload(str(raw_file))
-            if fallback and not fallback.get("unavailable"):
+            if fallback and fallback.get("items") and not fallback.get("unavailable"):
                 restored.append(month)
                 dirty = True
-            else:
-                failed.append({"month": month, "error": str(e)[:1200]})
+            elif fallback and fallback.get("unavailable"):
+                still_unavailable.append(month)
+                dirty = True
+            failed.append({"month": month, "error": str(e)[:1200]})
 
         time.sleep(1.5)
+
+    ranking = None
+    try:
+        ranking = json.loads(RANKING_FILE.read_text(encoding="utf-8"))
+        if not isinstance(ranking, dict) or not isinstance(ranking.get("monthly_entries"), list):
+            ranking = None
+    except (FileNotFoundError, ValueError):
+        pass
+    if ranking is None:
+        dirty = True
+    elif any(fp.stat().st_mtime_ns > RANKING_FILE.stat().st_mtime_ns for fp in RAW_DIR.glob("*.json")):
+        dirty = True
 
     if dirty:
         try:
@@ -138,8 +165,11 @@ def ensure_ranking_months(months, force=False):
             failed.append({"month": "aggregator", "error": str(e)[:1200]})
 
     ranking = None
-    if RANKING_FILE.exists():
+    try:
         ranking = json.loads(RANKING_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        if not failed:
+            failed.append({"month": "aggregator", "error": "聚合结果缺失或损坏"})
 
     return {
         "ok": len(failed) == 0,
@@ -187,6 +217,15 @@ class APIHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--months", help="作为本地开发 API 子进程运行，输出 JSON")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+    if args.months is not None:
+        months = parse_months(args.months)
+        result = ensure_ranking_months(months, args.force) if months else {"ok": False, "error": "缺少有效月份参数"}
+        print(json.dumps(result, ensure_ascii=False))
+        return
     port = int(os.environ.get("API_PORT", "8080"))
     server = HTTPServer(("127.0.0.1", port), APIHandler)
     print(f"[api] listening on :{port}", flush=True)

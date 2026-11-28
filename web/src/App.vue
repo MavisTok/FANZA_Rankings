@@ -1,4 +1,5 @@
 <script setup>
+import { ensureRankingMonths } from './api.js'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import RankingList from './components/RankingList.vue'
 import {
@@ -116,12 +117,11 @@ async function submitReCrawl() {
   reCrawlResult.value = `正在重抓 ${months.join('、')}，请等待…`
 
   try {
-    const res = await fetch(
-      `/api/ensure-ranking?months=${encodeURIComponent(months.join(','))}&force=1`,
-      { cache: 'no-cache' }
-    )
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const data = await res.json()
+    const data = await ensureRankingMonths(months, {
+      force: true,
+      onProgress: month => { reCrawlResult.value = `正在重抓 ${month}，请等待…` }
+    })
+    if (data.ranking) setPayload(data.ranking)
     if (!data.ok) {
       const failed = data.failed?.map(item => `${item.month}: ${item.error}`).join('；') || '未知错误'
       throw new Error(failed)
@@ -129,9 +129,6 @@ async function submitReCrawl() {
     reCrawlResult.value = data.crawled?.length
       ? `已完成：${data.crawled.join('、')}。${data.skipped?.length ? '跳过：' + data.skipped.join('、') : ''}`
       : '重抓完成。'
-
-    // 有变更则刷新前端数据（封面路径已更新）
-    if (data.ranking) setPayload(data.ranking)
   } catch (e) {
     reCrawlResult.value = `重抓失败：${e.message}`
   } finally {
@@ -310,6 +307,7 @@ function setPayload(data) {
     generated_at: data.generated_at,
     months: data.months_included || allEntries.value.map(item => item.month),
     months_unavailable: data.months_unavailable || [],
+    months_complete: data.months_complete || [],
     total: data.total,
     entries_total: allEntries.value.length
   }
@@ -382,8 +380,7 @@ function periodMonthsToEnsure(snapshot = {}) {
     return monthsForPeriod('year', { year })
   }
 
-  const entriesInRange = filterEntriesByRange(allEntries.value, fanzaSince2026Range())
-  return entriesInRange.length ? [] : [latestCompleteMonth()]
+  return monthsBetween('2026-01', latestCompleteMonth())
 }
 
 async function ensureActiveData() {
@@ -396,10 +393,7 @@ async function ensureActiveData() {
     month: selectedMonth.value
   }
   const months = periodMonthsToEnsure(snapshot)
-  const knownMonths = new Set([
-    ...(meta.value.months || []).map(String),
-    ...(meta.value.months_unavailable || []).map(String)
-  ])
+  const knownMonths = new Set((meta.value.months_complete || []).map(String))
   const missing = months.filter(month => !knownMonths.has(month))
   if (!missing.length) {
     syncMessage.value = ''
@@ -411,18 +405,20 @@ async function ensureActiveData() {
   error.value = ''
   syncMessage.value = `首次抓取 ${missing.join('、')} 数据，请等待，完成后会自动刷新榜单。`
   try {
-    const res = await fetch(`/api/ensure-ranking?months=${encodeURIComponent(missing.join(','))}`, {
-      cache: 'no-cache'
+    const data = await ensureRankingMonths(missing, {
+      shouldContinue: () => version === ensureVersion && dataSource.value === snapshot.source,
+      onProgress: month => {
+        if (version === ensureVersion && dataSource.value === snapshot.source) {
+          syncMessage.value = `正在检查和补采 ${month}，完成后会自动刷新榜单。`
+        }
+      }
     })
     if (version !== ensureVersion || dataSource.value !== snapshot.source) return
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const data = await res.json()
-    if (version !== ensureVersion || dataSource.value !== snapshot.source) return
+    if (data.ranking) setPayload(data.ranking)
     if (!data.ok) {
       const failed = data.failed?.map(item => `${item.month}: ${item.error}`).join('\n') || '未知错误'
       throw new Error(failed)
     }
-    if (data.ranking) setPayload(data.ranking)
     syncMessage.value = data.crawled?.length
       ? `已抓取 ${data.crawled.join('、')}，榜单已更新。`
       : ''
@@ -662,7 +658,7 @@ watch(
       <template v-else>
         <p v-if="syncing || syncMessage" class="hint">{{ syncMessage }}</p>
         <p v-if="unavailableInRange.length" class="notice">
-          FANZA 月度排行接口仅保留近期约 5 个月数据，以下月份官方未提供，已自动跳过：{{ unavailableInRange.join('、') }}
+          以下月份暂未从官方接口取得数据，稍后将自动重试：{{ unavailableInRange.join('、') }}
         </p>
         <RankingList
           v-if="rankingMode === 'score'"

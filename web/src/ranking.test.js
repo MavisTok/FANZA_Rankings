@@ -275,3 +275,10 @@ test('jinjier actress rows are mapped into person ranking entries', () => {
   assert.equal(entries[1].cover, '/data/covers/actresses/z.jpg')
   assert.equal(entries[1].cover_url, 'https://example.test/z.jpg')
 })
+
+
+test('month boundaries follow Shanghai calendar regardless of browser timezone', () => {
+  assert.equal(latestCompleteMonth(new Date('2026-04-30T16:00:00Z')), '2026-04')
+  assert.equal(latestCompleteMonth(new Date('2026-04-30T15:59:59Z')), '2026-03')
+  assert.equal(latestCompleteMonth(new Date('2025-12-31T16:00:00Z')), '2025-12')
+})

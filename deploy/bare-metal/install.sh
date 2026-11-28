@@ -6,7 +6,7 @@
 #   sudo deploy/bare-metal/install.sh
 #
 # 前置条件：
-#   - 已安装 nginx、python3.10+、python3-venv、nodejs >= 20、npm
+#   - 已安装 nginx、python3.10+、python3-venv、nodejs >= 22.12、npm
 #   - 系统支持 systemd（Debian/Ubuntu/CentOS 等）
 set -euo pipefail
 
@@ -29,7 +29,9 @@ echo "[install] 构建前端 (npm run build)..."
 echo "[install] 同步文件到 $TARGET_DIR..."
 mkdir -p "$TARGET_DIR/web/dist" "$TARGET_DIR/data" "$TARGET_DIR/crawler"
 rsync -a --delete "$REPO_DIR/web/dist/" "$TARGET_DIR/web/dist/"
-rsync -a "$REPO_DIR/crawler/" "$TARGET_DIR/crawler/"
+rsync -a --exclude=.venv --exclude=__pycache__ "$REPO_DIR/crawler/" "$TARGET_DIR/crawler/"
+mkdir -p "$TARGET_DIR/data-seed"
+rsync -a --delete "$REPO_DIR/data/" "$TARGET_DIR/data-seed/"
 
 # 仅在数据目录为空时复制种子数据，避免覆盖已有抓取结果
 if [ ! -f "$TARGET_DIR/data/ranking.json" ]; then

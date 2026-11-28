@@ -48,16 +48,23 @@ export function monthsBetween(start, end) {
   return months
 }
 
+const shanghaiCalendar = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric'
+})
+
+function shanghaiYearMonth(now) {
+  const parts = Object.fromEntries(shanghaiCalendar.formatToParts(now).map(part => [part.type, part.value]))
+  return { year: Number(parts.year), month: Number(parts.month) }
+}
+
 export function latestCompleteMonth(now = new Date()) {
-  const currentYear = now.getFullYear()
-  const currentMonth = now.getMonth() + 1
+  const { year: currentYear, month: currentMonth } = shanghaiYearMonth(now)
   const currentIndex = currentYear * 12 + currentMonth
   return indexToMonth(currentIndex - 1)
 }
 
 export function tenYearRange(now = new Date()) {
-  const endYear = now.getFullYear()
-  const endMonth = now.getMonth() + 1
+  const { year: endYear, month: endMonth } = shanghaiYearMonth(now)
   return {
     label: '近十年榜单',
     start: `${endYear - 10}-${String(endMonth).padStart(2, '0')}`,
@@ -66,8 +73,7 @@ export function tenYearRange(now = new Date()) {
 }
 
 export function fanzaSince2026Range(now = new Date()) {
-  const endYear = now.getFullYear()
-  const endMonth = now.getMonth() + 1
+  const { year: endYear, month: endMonth } = shanghaiYearMonth(now)
   return {
     label: 'FANZA 2026 起榜单',
     start: '2026-01',

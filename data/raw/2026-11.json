@@ -1,6 +1,6 @@
 {
   "month": "2026-11",
-  "fetched_at": "2026-12-02T23:40:10+08:00",
+  "fetched_at": "2026-12-04T04:12:30+08:00",
   "source": "https://video.dmm.co.jp/av/ranking/?term=monthly",
   "items": [
     {
@@ -1005,7 +1005,7 @@
     }
   ],
   "complete_month": true,
-  "completed_at": "2026-12-02T23:40:10+08:00",
-  "saved_at": "2026-12-02T23:40:10+08:00",
+  "completed_at": "2026-12-04T04:12:30+08:00",
+  "saved_at": "2026-12-04T04:12:30+08:00",
   "save_reason": "fanza-crawl"
 }

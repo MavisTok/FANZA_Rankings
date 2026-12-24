@@ -1,6 +1,6 @@
 {
   "month": "2026-11",
-  "fetched_at": "2026-12-24T07:44:40+08:00",
+  "fetched_at": "2026-12-25T07:30:03+08:00",
   "source": "https://video.dmm.co.jp/av/ranking/?term=monthly",
   "items": [
     {
@@ -140,7 +140,7 @@
       "code": "tikb00200",
       "cover": "/data/covers/fanza/2026-11/tikb00200.jpg",
       "cover_url": "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/tikb00200/tikb00200pl.jpg",
-      "description": "",
+      "description": "羽月乃蒼",
       "category": "videoa-monthly"
     },
     {
@@ -1005,7 +1005,7 @@
     }
   ],
   "complete_month": true,
-  "completed_at": "2026-12-24T07:44:40+08:00",
-  "saved_at": "2026-12-24T07:44:40+08:00",
+  "completed_at": "2026-12-25T07:30:03+08:00",
+  "saved_at": "2026-12-25T07:30:03+08:00",
   "save_reason": "fanza-crawl"
 }

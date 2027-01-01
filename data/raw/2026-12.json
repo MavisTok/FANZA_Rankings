@@ -1,0 +1,11 @@
+{
+  "month": "2026-12",
+  "fetched_at": "2027-01-01T08:44:02+08:00",
+  "source": "https://video.dmm.co.jp/av/ranking/?term=monthly",
+  "items": [],
+  "unavailable": true,
+  "unavailable_reason": "FANZA GraphQL returned null ppvContentRanking for this targetMonth",
+  "complete_month": false,
+  "saved_at": "2027-01-01T08:44:02+08:00",
+  "save_reason": "fanza-unavailable"
+}
